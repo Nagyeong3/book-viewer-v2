@@ -1,0 +1,30 @@
+name: Offline Git bundle
+on:
+  push:
+    branches: [feature/document-access-control]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create and verify bundle
+        shell: bash
+        run: |
+          git branch -f offline-bundle-source HEAD
+          git update-ref refs/heads/feature/document-access-control HEAD
+          git bundle create document-access-control-authfix.bundle refs/heads/feature/document-access-control
+          git bundle verify document-access-control-authfix.bundle
+          git bundle list-heads document-access-control-authfix.bundle
+          sha256sum document-access-control-authfix.bundle > document-access-control-authfix.bundle.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: document-access-control-authfix
+          path: |
+            document-access-control-authfix.bundle
+            document-access-control-authfix.bundle.sha256
+          if-no-files-found: error
