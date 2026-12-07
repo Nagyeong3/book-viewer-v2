@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { beginLogin, getValidAccessToken, isKeycloakMode } from "../../lib/auth";
+import { authDiagnostic, beginLogin, getValidAccessToken, isKeycloakMode, switchAccount } from "../../lib/auth";
 
 export default function LoginPage() {
   const [loading, setLoading] = useState(false);
@@ -12,17 +12,22 @@ export default function LoginPage() {
     if (!isKeycloakMode()) return;
     void getValidAccessToken().then((token) => {
       if (token) window.location.replace("/");
+    }).catch((cause) => {
+      authDiagnostic("login.session-check.failed", { errorType: cause instanceof Error ? cause.name : "Unknown" }, true);
+      setError("기존 로그인 정보를 확인하지 못했습니다. 다른 계정으로 다시 로그인해 주세요.");
     });
   }, []);
 
-  const login = async () => {
+  const login = async (force = false) => {
     setLoading(true);
     setError("");
     try {
       const returnTo = new URLSearchParams(window.location.search).get("returnTo") || "/";
-      await beginLogin(returnTo.startsWith("/") ? returnTo : "/");
+      if (force) await switchAccount();
+      else await beginLogin(returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : "/");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      authDiagnostic("login.begin.failed", { errorType: cause instanceof Error ? cause.name : "Unknown" }, true);
+      setError("로그인 페이지로 이동하지 못했습니다. 인증 서버 설정을 확인해 주세요.");
       setLoading(false);
     }
   };
@@ -47,6 +52,7 @@ export default function LoginPage() {
         ) : (
           <button className="auth-primary-button login-button" type="button" onClick={() => window.location.assign("/")}>프로토타입 열기</button>
         )}
+        {isKeycloakMode() && error ? <button className="auth-primary-button" type="button" onClick={() => void login(true)} disabled={loading}>다른 계정으로 로그인</button> : null}
         <div className="login-meta">
           <span>계정과 권한은 Keycloak 사내 인증 시스템에서 관리됩니다.</span>
           <span>관리자 권한은 지정된 관리자 그룹에 따라 자동 적용됩니다.</span>
