@@ -3,7 +3,7 @@
 import { createPortal } from "react-dom";
 import { useEffect, useMemo, useState } from "react";
 
-import { getValidAccessToken, isKeycloakMode, logout, switchAccount } from "../lib/auth";
+import { authDiagnostic, getValidAccessToken, isKeycloakMode, logout, switchAccount } from "../lib/auth";
 import { api } from "../lib/api";
 import { hasPermission, sessionForRole, SessionUser, UserRole } from "../lib/session";
 import IndexManagementPanel from "./IndexManagementPanel";
@@ -62,6 +62,16 @@ export default function RoleAwareShell() {
   const [session, setSession] = useState<SessionUser | null>(keycloakMode ? null : sessionForRole("admin"));
   const [authState, setAuthState] = useState<"loading" | "ready" | "denied" | "error">(keycloakMode ? "loading" : "ready");
   const [authMessage, setAuthMessage] = useState("");
+  const [switching, setSwitching] = useState(false);
+  const recoverAccount = async () => {
+    setSwitching(true);
+    try { await switchAccount(); }
+    catch (error) {
+      authDiagnostic("account.switch.failed", { errorType: error instanceof Error ? error.name : "Unknown" }, true);
+      setAuthMessage("로그인 페이지로 이동하지 못했습니다. 인증 서버 설정을 확인해 주세요.");
+      setSwitching(false);
+    }
+  };
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const [permissionNotice, setPermissionNotice] = useState("");
 
@@ -102,7 +112,7 @@ export default function RoleAwareShell() {
       } catch (error) {
         if (cancelled) return;
         const message = error instanceof Error ? error.message : String(error);
-        console.error("[auth/me] 사용자 인증 상태 확인 실패:", error);
+        authDiagnostic("session.resolve.failed", { errorType: error instanceof Error ? error.name : "Unknown" }, true);
         if (message.includes("HTTP 403")) {
           setAuthState("denied");
           setAuthMessage("이 계정은 Book Viewer 사용 그룹에 등록되어 있지 않습니다.");
@@ -146,7 +156,7 @@ export default function RoleAwareShell() {
       <AuthState
         title="접근 권한이 없습니다"
         description={authMessage}
-        action={<button className="auth-primary-button" type="button" onClick={() => void switchAccount()}>다른 계정으로 로그인</button>}
+        action={<button className="auth-primary-button" type="button" disabled={switching} onClick={() => void recoverAccount()}>{switching ? "로그인 이동 중..." : "다른 계정으로 로그인"}</button>}
       />
     );
   }
@@ -158,7 +168,7 @@ export default function RoleAwareShell() {
         description={authMessage || "잠시 후 다시 시도하세요."}
         action={
           <div className="auth-state-actions">
-            <button className="auth-primary-button" type="button" onClick={() => void switchAccount()}>다른 계정으로 로그인</button>
+            <button className="auth-primary-button" type="button" disabled={switching} onClick={() => void recoverAccount()}>{switching ? "로그인 이동 중..." : "다른 계정으로 로그인"}</button>
             <button type="button" onClick={() => window.location.reload()}>다시 시도</button>
           </div>
         }
