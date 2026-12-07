@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from dataclasses import dataclass
 from typing import Literal
 
 import httpx
 
+
+logger = logging.getLogger(__name__)
 
 UserRole = Literal["user", "admin"]
 
@@ -78,12 +81,15 @@ class KeycloakAuthProvider:
                 headers={"Authorization": f"Bearer {access_token}"},
             )
         except httpx.HTTPError as exc:
+            logger.warning("Keycloak userinfo transport failure: endpoint=%s error_type=%s", self.userinfo_url, type(exc).__name__)
             raise AuthenticationError("Keycloak userinfo endpoint is unavailable") from exc
 
         if response.status_code != 200:
+            logger.warning("Keycloak userinfo rejected: endpoint=%s status=%s", self.userinfo_url, response.status_code)
             raise AuthenticationError("Access token is invalid or expired")
 
         if self._client_id not in _token_client_ids(access_token):
+            logger.warning("Keycloak client mismatch: expected_client=%s", self._client_id)
             raise AuthenticationError("Access token was not issued for the Book Viewer client")
 
         try:
@@ -99,6 +105,7 @@ class KeycloakAuthProvider:
         elif self._user_group in groups:
             role = "user"
         else:
+            logger.warning("Keycloak group authorization rejected: group_count=%s expected_user_group=%s expected_admin_group=%s", len(groups), self._user_group, self._admin_group)
             raise AuthorizationError("This account is not assigned to the Book Viewer user group")
 
         subject = payload.get("sub")
