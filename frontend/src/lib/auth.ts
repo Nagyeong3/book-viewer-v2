@@ -190,9 +190,37 @@ export function isKeycloakMode(): boolean {
   return AUTH_MODE === "keycloak";
 }
 
+// Authentication diagnostics deliberately exclude tokens, query strings and response bodies.
+export function authDiagnostic(stage: string, fields: Record<string, string | number | boolean> = {}, failed = false) {
+  const context = { stage, origin: typeof window !== "undefined" ? window.location.origin : "", ...fields };
+  if (failed) console.error("[BookViewer auth]", context);
+  else console.info("[BookViewer auth]", context);
+}
+
+async function tokenRequest(body: URLSearchParams, stage: string): Promise<Response> {
+  const url = `${KEYCLOAK_BASE_URL}/realms/${encodeURIComponent(KEYCLOAK_REALM)}/protocol/openid-connect/token`;
+  authDiagnostic(stage, { url, method: "POST", client: KEYCLOAK_CLIENT_ID });
+  try {
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+    let oauthError = "";
+    if (!response.ok) {
+      try {
+        const payload = await response.clone().json();
+        if (typeof payload.error === "string" && /^[a-z_]{1,64}$/.test(payload.error)) oauthError = payload.error;
+      } catch { /* non-JSON response */ }
+    }
+    authDiagnostic(stage + ".response", { url, status: response.status, oauthError }, !response.ok);
+    return response;
+  } catch (error) {
+    authDiagnostic(stage + ".network", { url, errorType: error instanceof Error ? error.name : "Unknown", hint: "Check Network for CORS, DNS, connection or TLS errors" }, true);
+    throw error;
+  }
+}
+
 export async function beginLogin(returnTo = "/", forceLogin = false) {
   assertKeycloakConfig();
   const redirectUri = `${window.location.origin}/auth/callback`;
+  authDiagnostic("login.begin", { keycloak: KEYCLOAK_BASE_URL, realm: KEYCLOAK_REALM, client: KEYCLOAK_CLIENT_ID, redirectUri, forceLogin });
   const verifier = randomString(48);
   const state = randomString(24);
   const challenge = await pkceChallenge(verifier);
@@ -221,14 +249,21 @@ export async function completeLogin(search: string): Promise<string> {
   assertKeycloakConfig();
   const query = new URLSearchParams(search);
   const error = query.get("error");
-  if (error) throw new Error(query.get("error_description") || error);
+  if (error) {
+    authDiagnostic("callback.oauth-error", { code: /^[a-z_]{1,64}$/.test(error) ? error : "unknown" }, true);
+    throw new Error(error);
+  }
   const code = query.get("code");
   const state = query.get("state");
   const raw = sessionStorage.getItem(PKCE_KEY);
+  authDiagnostic("callback.received", { hasCode: Boolean(code), hasState: Boolean(state), hasStoredPkce: Boolean(raw) });
   if (!code || !state || !raw) throw new Error("로그인 요청 정보를 확인할 수 없습니다.");
 
   const pkce = JSON.parse(raw) as StoredPkce;
-  if (pkce.state !== state) throw new Error("로그인 state 검증에 실패했습니다.");
+  if (pkce.state !== state) {
+    authDiagnostic("callback.state-mismatch", {}, true);
+    throw new Error("로그인 state 검증에 실패했습니다.");
+  }
 
   const body = new URLSearchParams({
     grant_type: "authorization_code",
@@ -237,11 +272,7 @@ export async function completeLogin(search: string): Promise<string> {
     redirect_uri: pkce.redirectUri,
     code_verifier: pkce.verifier,
   });
-  const response = await fetch(`${KEYCLOAK_BASE_URL}/realms/${encodeURIComponent(KEYCLOAK_REALM)}/protocol/openid-connect/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
-  });
+  const response = await tokenRequest(body, "token.exchange");
   if (!response.ok) throw new Error(`Keycloak token 교환 실패 (${response.status})`);
   const tokens = await response.json() as TokenSet;
   if (!tokens.access_token) throw new Error("Keycloak access token이 없습니다.");
@@ -257,11 +288,7 @@ async function refresh(tokens: TokenSet): Promise<TokenSet | null> {
     client_id: KEYCLOAK_CLIENT_ID,
     refresh_token: tokens.refresh_token,
   });
-  const response = await fetch(`${KEYCLOAK_BASE_URL}/realms/${encodeURIComponent(KEYCLOAK_REALM)}/protocol/openid-connect/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
-  });
+  const response = await tokenRequest(body, "token.refresh");
   if (!response.ok) return null;
   const returned = await response.json() as TokenSet;
   if (!returned.access_token) return null;
@@ -278,14 +305,16 @@ async function refresh(tokens: TokenSet): Promise<TokenSet | null> {
 export async function getValidAccessToken(): Promise<string | null> {
   if (!isKeycloakMode() || typeof window === "undefined") return null;
   let tokens = loadTokenSet();
-  if (!tokens?.access_token) return null;
+  if (!tokens?.access_token) { authDiagnostic("session.no-token"); return null; }
   try {
     const claims = decodeJwt(tokens.access_token);
     if (!claims.exp || claims.exp * 1000 > Date.now() + 30_000) return tokens.access_token;
   } catch {
+    authDiagnostic("session.invalid-token-format", {}, true);
     clearAuthSession();
     return null;
   }
+  authDiagnostic("session.refresh-required");
   tokens = await refresh(tokens);
   if (!tokens) {
     clearAuthSession();
