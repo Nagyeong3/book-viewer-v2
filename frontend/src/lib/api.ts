@@ -1,6 +1,7 @@
-import { getAuthorizationHeader } from "./auth";
+import { authDiagnostic, getAuthorizationHeader } from "./auth";
 
 export type DocumentSummary = { id: number; title: string };
+export type DocumentPolicy = { document_id: number; title: string; groups: string[]; users: string[] };
 
 export type TocNode = {
   id: number;
@@ -98,7 +99,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getCurrentUser: () => request<CurrentUserResponse>("/api/auth/me"),
+  getCurrentUser: async (): Promise<CurrentUserResponse> => {
+    const url = `${API_BASE}/api/auth/me`;
+    const auth = await getAuthorizationHeader();
+    authDiagnostic("auth.me.request", { url, method: "GET", hasBearer: Boolean(auth.Authorization) });
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: auth, cache: "no-store" });
+    } catch (error) {
+      authDiagnostic("auth.me.network", { url, errorType: error instanceof Error ? error.name : "Unknown", hint: "Inspect OPTIONS and GET in Network; browser cannot distinguish CORS from connection failure" }, true);
+      throw error;
+    }
+    const requestId = response.headers.get("X-Request-ID") ?? "";
+    authDiagnostic("auth.me.response", { url, status: response.status, requestId }, !response.ok);
+    if (!response.ok) {
+      const body = await response.text();
+      // Only report known server messages; never log an arbitrary response body.
+      const known = ["Bearer access token is required", "Keycloak authentication is not configured", "Keycloak userinfo endpoint is unavailable", "Access token is invalid or expired", "Access token was not issued for the Book Viewer client", "This account is not assigned to the Book Viewer user group", "Keycloak userinfo response does not contain a subject", "Keycloak returned an invalid userinfo response", "Access token has an invalid JWT payload"];
+      const detail = known.find((message) => body.includes(message)) ?? "See backend logs";
+      authDiagnostic("auth.me.rejected", { status: response.status, requestId, detail }, true);
+      throw new Error(`HTTP ${response.status}: ${detail}`);
+    }
+    const user = await response.json() as CurrentUserResponse;
+    authDiagnostic("auth.me.success", { role: user.role, groupCount: Array.isArray(user.groups) ? user.groups.length : 0 });
+    return user;
+  },
+  listDocumentPolicies: () => request<DocumentPolicy[]>("/api/document-access"),
+  saveDocumentPolicy: (documentId: number, policy: Pick<DocumentPolicy, "groups" | "users">) =>
+    request<DocumentPolicy>(`/api/document-access/${documentId}`, { method: "PUT", body: JSON.stringify(policy) }),
   listDocuments: () => request<DocumentSummary[]>("/api/documents"),
   getToc: (documentId: number) => request<TocNode[]>(`/api/documents/${documentId}/toc`),
   listTranslationLanguages: (documentId: number) =>

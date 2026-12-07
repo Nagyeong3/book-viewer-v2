@@ -3,10 +3,11 @@
 import { createPortal } from "react-dom";
 import { useEffect, useMemo, useState } from "react";
 
-import { getValidAccessToken, isKeycloakMode, logout, switchAccount } from "../lib/auth";
+import { authDiagnostic, getValidAccessToken, isKeycloakMode, logout, switchAccount } from "../lib/auth";
 import { api } from "../lib/api";
 import { hasPermission, sessionForRole, SessionUser, UserRole } from "../lib/session";
 import IndexManagementPanel from "./IndexManagementPanel";
+import DocumentAccessPanel from "./DocumentAccessPanel";
 import ProductToolbar from "./ProductToolbar";
 import WorkspaceV3 from "./WorkspaceV3";
 
@@ -61,6 +62,16 @@ export default function RoleAwareShell() {
   const [session, setSession] = useState<SessionUser | null>(keycloakMode ? null : sessionForRole("admin"));
   const [authState, setAuthState] = useState<"loading" | "ready" | "denied" | "error">(keycloakMode ? "loading" : "ready");
   const [authMessage, setAuthMessage] = useState("");
+  const [switching, setSwitching] = useState(false);
+  const recoverAccount = async () => {
+    setSwitching(true);
+    try { await switchAccount(); }
+    catch (error) {
+      authDiagnostic("account.switch.failed", { errorType: error instanceof Error ? error.name : "Unknown" }, true);
+      setAuthMessage("로그인 페이지로 이동하지 못했습니다. 인증 서버 설정을 확인해 주세요.");
+      setSwitching(false);
+    }
+  };
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const [permissionNotice, setPermissionNotice] = useState("");
 
@@ -101,6 +112,7 @@ export default function RoleAwareShell() {
       } catch (error) {
         if (cancelled) return;
         const message = error instanceof Error ? error.message : String(error);
+        authDiagnostic("session.resolve.failed", { errorType: error instanceof Error ? error.name : "Unknown" }, true);
         if (message.includes("HTTP 403")) {
           setAuthState("denied");
           setAuthMessage("이 계정은 Book Viewer 사용 그룹에 등록되어 있지 않습니다.");
@@ -109,7 +121,7 @@ export default function RoleAwareShell() {
           setAuthMessage("로그인 세션이 만료되었거나 인증에 실패했습니다. 다시 로그인해 주세요.");
         } else {
           setAuthState("error");
-          setAuthMessage("인증 서버에 연결할 수 없습니다. 서버 및 네트워크 상태를 확인하고 다시 시도해 주세요.");
+          setAuthMessage("사용자 인증 상태를 확인하지 못했습니다. API 서버 연결 및 CORS 설정을 확인한 후 다시 시도해 주세요.");
         }
       }
     };
@@ -144,7 +156,7 @@ export default function RoleAwareShell() {
       <AuthState
         title="접근 권한이 없습니다"
         description={authMessage}
-        action={<button className="auth-primary-button" type="button" onClick={() => void switchAccount()}>다른 계정으로 로그인</button>}
+        action={<button className="auth-primary-button" type="button" disabled={switching} onClick={() => void recoverAccount()}>{switching ? "로그인 이동 중..." : "다른 계정으로 로그인"}</button>}
       />
     );
   }
@@ -156,7 +168,7 @@ export default function RoleAwareShell() {
         description={authMessage || "잠시 후 다시 시도하세요."}
         action={
           <div className="auth-state-actions">
-            <button className="auth-primary-button" type="button" onClick={() => void logout()}>다른 계정으로 로그인</button>
+            <button className="auth-primary-button" type="button" disabled={switching} onClick={() => void recoverAccount()}>{switching ? "로그인 이동 중..." : "다른 계정으로 로그인"}</button>
             <button type="button" onClick={() => window.location.reload()}>다시 시도</button>
           </div>
         }
@@ -166,9 +178,10 @@ export default function RoleAwareShell() {
 
   return (
     <>
-      <WorkspaceV3 />
+      <WorkspaceV3 userId={session?.id ?? "mock-admin"} isAdmin={role === "admin"} />
       <ProductToolbar />
       {canManageIndex ? <IndexManagementPanel /> : null}
+      {canManageIndex ? <DocumentAccessPanel /> : null}
       {portalTarget ? createPortal(
         keycloakMode && session
           ? <SignedInUser user={session} />

@@ -2,10 +2,20 @@
 
 import { useEffect, useState } from "react";
 
-import { clearAuthSession, completeLogin, switchAccount } from "../../../lib/auth";
+import { authDiagnostic, clearAuthSession, completeLogin, switchAccount } from "../../../lib/auth";
 
 export default function AuthCallbackPage() {
   const [error, setError] = useState("");
+  const [switching, setSwitching] = useState(false);
+  const recover = async () => {
+    setSwitching(true);
+    try { await switchAccount(); }
+    catch (cause) {
+      authDiagnostic("callback.account-switch.failed", { errorType: cause instanceof Error ? cause.name : "Unknown" }, true);
+      setError("로그인 페이지로 이동하지 못했습니다. 인증 서버 설정을 확인해 주세요.");
+      setSwitching(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -15,6 +25,7 @@ export default function AuthCallbackPage() {
       })
       .catch((cause) => {
         if (!cancelled) {
+          authDiagnostic("callback.failed", { errorType: cause instanceof Error ? cause.name : "Unknown" }, true);
           clearAuthSession();
           const message = cause instanceof Error ? cause.message : "";
           setError(message.includes("access_denied") || message.includes("cancel")
@@ -31,7 +42,7 @@ export default function AuthCallbackPage() {
         <span className="auth-brand-mark" aria-hidden="true">B</span>
         <h1>{error ? "로그인을 완료하지 못했습니다" : "로그인 처리 중"}</h1>
         <p>{error || "Keycloak 인증 결과를 확인하고 있습니다."}</p>
-        {error ? <button className="auth-primary-button" type="button" onClick={() => void switchAccount()}>다른 계정으로 로그인</button> : null}
+        {error ? <div className="auth-state-actions"><button className="auth-primary-button" type="button" disabled={switching} onClick={() => void recover()}>{switching ? "로그인 이동 중..." : "다른 계정으로 로그인"}</button><button type="button" disabled={switching} onClick={() => window.location.replace("/login")}>로그인 화면으로</button></div> : null}
       </section>
     </main>
   );
